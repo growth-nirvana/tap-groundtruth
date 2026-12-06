@@ -30,10 +30,11 @@ class FakeResponse:
 class FakeGroundTruth:
     """Routes GETs by URL. fail: {(path fragment, start_date or None): [statuses to answer first]}."""
 
-    def __init__(self, campaigns, fail=None):
+    def __init__(self, campaigns, fail=None, max_days=7):
         self.campaigns = campaigns
         self.fail = {k: list(v) for k, v in (fail or {}).items()}
         self.calls: list[tuple[str, dict]] = []
+        self.max_days = max_days
 
     def get(self, url, headers=None, params=None, timeout=None):
         params = params or {}
@@ -51,6 +52,8 @@ class FakeGroundTruth:
             campaign = int(url.split("/creatives/")[1].split("/")[0])
             start = date.fromisoformat(params["start_date"])
             end = date.fromisoformat(params["end_date"])
+            if (end - start).days + 1 > self.max_days:
+                return FakeResponse(401, {"message": "Daily reports API call supplied a date range of more than 7 days."})
             days = [(start + timedelta(days=i)) for i in range((end - start).days + 1)]
             return FakeResponse(200, [{"date": d.isoformat(), "campaign_id": campaign, "creative_id": 5, "adgroup_id": 6, "impressions": 10.0, "external_adgroup_id": ""} for d in reversed(days)])
         if "/campaign/locations/" in url or "/campaign/demographic/" in url:
@@ -221,3 +224,22 @@ def test_accounts_listed_once_per_run(capsys):
     assert len([u for u, _ in fake.calls if u.endswith("/api/campaigns")]) == 2
     rows = [m["record"] for m in messages(capsys) if m["type"] == "RECORD" and m["stream"] == "accounts"]
     assert {r["id"] for r in rows} == {1, 2} and rows[0]["status"] == '{"id": 1}'
+
+
+def test_creative_windows_stay_within_seven_days(capsys):
+    fake = FakeGroundTruth([campaign(11, 1, TODAY - timedelta(days=60))])
+    tap = make_tap(fake, account_ids="1", start_date=(TODAY - timedelta(days=20)).isoformat())
+    select(tap, {"creative_stats"})
+    tap.sync_all()
+    windows = [(date.fromisoformat(p["start_date"]), date.fromisoformat(p["end_date"])) for u, p in fake.calls if "/creatives/" in u]
+    assert len(windows) == 3 and all((e - s).days + 1 <= 7 for s, e in windows)
+    assert windows[0][0] == TODAY - timedelta(days=20) and windows[-1][1] == TODAY
+
+
+def test_a_range_refusal_is_not_a_refused_login():
+    fake = FakeGroundTruth([], max_days=7)
+    api = GroundTruthAPI({"api_key": "k", "request_interval_seconds": 0}, logging.getLogger("t"), session=fake, sleep=lambda s: None)
+    with pytest.raises(GroundTruthRequestError) as err:
+        api.get("https://reporting.groundtruth.com/demand/v1/creatives/5/daily", stream="creative_stats", params={"start_date": "2026-11-01", "end_date": "2026-11-20"})
+    assert "Unauthorized" not in str(err.value) and "over GroundTruth's limit" in str(err.value)
+    assert len(fake.calls) == 1

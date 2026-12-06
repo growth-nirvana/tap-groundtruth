@@ -93,6 +93,16 @@ def id_list(raw: t.Any) -> list[str]:
     return out
 
 
+def _range_refused(response: t.Any) -> bool:
+    """A 401 whose message says the date range is too long (only that is read from the body)."""
+    try:
+        body = response.json()
+    except Exception:  # noqa: BLE001
+        return False
+    message = body.get("message") if isinstance(body, dict) else None
+    return isinstance(message, str) and "date range" in message.lower()
+
+
 class GroundTruthAPI:
     """The tap's one HTTP client: paced, retried, counting server errors over the run."""
 
@@ -162,6 +172,11 @@ class GroundTruthAPI:
                 status, error = None, type(exc).__name__
             else:
                 status, error = response.status_code, None
+                if status == 401 and _range_refused(response):
+                    # GroundTruth answers 401 to a date range over its limit: a request it
+                    # refuses, not a refused login.
+                    error = "DateRangeTooLong"
+                    break
                 if status < 400:
                     try:
                         return response.json()
@@ -208,6 +223,8 @@ class GroundTruthAPI:
         )
         # One line: the runner reads the last REQUEST FAILED line.
         self.logger.error("REQUEST FAILED %s", json.dumps(detail, sort_keys=True, default=str))
+        if status == 401 and error == "DateRangeTooLong":
+            raise GroundTruthRequestError(f"GroundTruth refused a {stream} request: its date range is over GroundTruth's limit", status)
         if status == 401:
             raise GroundTruthRequestError("GroundTruth refused the user id and API key: 401 Unauthorized", status)
         if status is None or status in RETRY_STATUSES or error == "InvalidJSON":
@@ -248,6 +265,8 @@ class GroundTruthAPI:
             out["cause"] = "connection_reset"
         elif status >= 500 or error == "InvalidJSON":
             out["cause"] = "server_error"
+        elif error == "DateRangeTooLong":
+            out["cause"] = "request_rejected"
         elif status in (401, 403):
             out["cause"] = "permission_denied"
         else:

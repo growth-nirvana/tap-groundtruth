@@ -114,11 +114,12 @@ class CampaignsStream(GroundTruthStream):
 
 
 class CreativeStatsStream(CampaignReportStream):
-    """Daily stats per creative (/demand/v1/creatives/{campaign}/daily), 31 days a request."""
+    """Daily stats per creative (/demand/v1/creatives/{campaign}/daily), 7 days a request: GroundTruth
+    refuses a longer range (with a 401)."""
 
     name = "creative_stats"
     primary_keys: t.ClassVar[list[str]] = ["account_id", "campaign_id", "adgroup_id", "creative_id", "date"]
-    window_days = 31
+    window_days = 7
     schema = columns(
         "date:TIMESTAMP, organization_name:STRING, account_id:INT64, account_name:STRING, campaign_id:INT64, "
         "campaign_name:STRING, adgroup_id:INT64, adgroup_name:STRING, creative_id:INT64, creative_name:STRING, "
