@@ -10,6 +10,29 @@ A [Singer](https://www.singer.io/) tap for extracting data from the GroundTruth 
 
 ---
 
+## Aria branch (`aria`, tags `v*-aria.*`)
+
+Aria's runner installs this branch; Hotglue installs `main`, which it leaves alone.
+
+- **One careful client.** One request at a time, at least `request_interval_seconds` (0.5) apart. A 429, 5xx or
+  dropped connection is tried 4 times in all (waits 15, 45, 90 s, or GroundTruth's Retry-After up to 5 min).
+  The run stops at the first request that still fails, or after `max_server_errors` (12) failed attempts in the
+  run, logging one `REQUEST FAILED {json}` line (no key, no body). It never skips a campaign or a day.
+- **A bookmark per campaign.** Each report keeps, per campaign, the last day it read, and writes a STATE after
+  every window. A run stopped by GroundTruth's errors keeps every window it finished; the next run goes on from
+  there (less `lookback_days`, 7).
+- **Only campaigns in flight.** A campaign is read from its start date to `post_end_days` (30) after its end
+  date; outside that it is not asked for.
+- **Lists once per run.** Accounts (`account_ids`, a comma list or a list; empty: every account of
+  `organization_id`) and their campaigns are listed once and shared by every stream.
+- Every report row carries `account_id`. Columns and types follow the tables Hotglue's syncs load, plus the
+  columns GroundTruth sends that those tables dropped.
+- `end_date` (default today) bounds a run, for history passes.
+
+Tests run offline: `uv run pytest`.
+
+---
+
 ## Requirements
 - Python 3.8+
 - [Meltano](https://meltano.com/) (recommended) or standalone Singer-compatible runner
