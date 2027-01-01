@@ -243,3 +243,38 @@ def test_a_range_refusal_is_not_a_refused_login():
         api.get("https://reporting.groundtruth.com/demand/v1/creatives/5/daily", stream="creative_stats", params={"start_date": "2026-11-01", "end_date": "2026-11-20"})
     assert "Unauthorized" not in str(err.value) and "over GroundTruth's limit" in str(err.value)
     assert len(fake.calls) == 1
+
+
+REPORT_URL = "https://reporting.groundtruth.com/demand/v1/campaign/demographic/1666449"
+
+
+def test_a_reporting_404_is_retried_then_read():
+    fake = FakeGroundTruth([], fail={("/campaign/demographic/", None): [404]})
+    waits = []
+    api = GroundTruthAPI({"api_key": "k", "request_interval_seconds": 0}, logging.getLogger("t"), session=fake, sleep=waits.append)
+    body = api.get(REPORT_URL, stream="campaign_demographic_stats", params={"start_date": "2026-11-22", "end_date": "2026-11-22"})
+    assert body
+    assert waits == [10]
+    assert api.server_errors == 0
+
+
+def test_a_reporting_404_that_stays_says_it_passes(caplog):
+    fake = FakeGroundTruth([], fail={("/campaign/demographic/", None): [404] * 5})
+    waits = []
+    api = GroundTruthAPI({"api_key": "k", "request_interval_seconds": 0}, logging.getLogger("t"), session=fake, sleep=waits.append)
+    with pytest.raises(GroundTruthRequestError) as err, caplog.at_level(logging.ERROR):
+        api.get(REPORT_URL, stream="campaign_demographic_stats", account_id="346347", campaign_id="1666449")
+    assert "reporting answered 404" in str(err.value) and "passing" in str(err.value)
+    assert len(fake.calls) == client.NOT_FOUND_TRIES and waits == [10, 30]
+    line = [r.getMessage() for r in caplog.records if "REQUEST FAILED" in r.getMessage()]
+    detail = json.loads(line[0].split("REQUEST FAILED ", 1)[1])
+    assert detail["status"] == 404 and detail["cause"] == "not_found" and detail["attempts"] == 3
+
+
+def test_a_resource_404_is_not_retried():
+    fake = FakeGroundTruth([], fail={("/accounts", None): [404]})
+    api = GroundTruthAPI({"api_key": "k", "request_interval_seconds": 0}, logging.getLogger("t"), session=fake, sleep=lambda s: None)
+    with pytest.raises(GroundTruthRequestError) as err:
+        api.get("https://ads.groundtruth.com/api/organizations/9/accounts", stream="accounts")
+    assert "status 404" in str(err.value)
+    assert len(fake.calls) == 1

@@ -41,6 +41,13 @@ MAX_RETRY_AFTER_SECONDS = 300
 CONNECT_TIMEOUT_SECONDS = 15
 READ_TIMEOUT_SECONDS = 180
 RETRY_STATUSES = frozenset({408, 425, 429, 500, 502, 503, 504})
+# GroundTruth's reporting API sometimes answers 404 for one campaign-day it answers normally
+# before and after (Nulogic's account 346347, campaign 1666449, 2026-11-22, on 2027-01-01; Marsh
+# Walk's location report for 2026-12-23 on 2026-12-28, fine 2.5 hours later): retried, not
+# counted against the run's server-error budget. The resource API's 404 is a real "not found".
+REPORTING_HOST = "reporting.groundtruth.com"
+NOT_FOUND_TRIES = 3
+NOT_FOUND_WAITS_SECONDS = (10, 30)
 DEFAULT_REQUEST_INTERVAL_SECONDS = 0.5
 DEFAULT_MAX_SERVER_ERRORS = 12
 DEFAULT_LOOKBACK_DAYS = 7
@@ -183,6 +190,16 @@ class GroundTruthAPI:
                     except ValueError:
                         status, error = status, "InvalidJSON"
                         # GroundTruth sometimes answers 200 with an HTML error page: as a 5xx.
+                elif status == 404 and REPORTING_HOST in url:
+                    if attempt >= NOT_FOUND_TRIES:
+                        error = "NotFoundRepeated"
+                        break
+                    wait = NOT_FOUND_WAITS_SECONDS[min(attempt - 1, len(NOT_FOUND_WAITS_SECONDS) - 1)]
+                    self.logger.warning(
+                        "groundtruth %s: 404 from reporting (try %s of %s), waiting %.0fs", stream, attempt, NOT_FOUND_TRIES, wait
+                    )
+                    self.sleep(wait)
+                    continue
                 elif status not in RETRY_STATUSES:
                     break
                 header = response.headers.get("Retry-After") if hasattr(response, "headers") else None
@@ -225,6 +242,12 @@ class GroundTruthAPI:
         self.logger.error("REQUEST FAILED %s", json.dumps(detail, sort_keys=True, default=str))
         if status == 401 and error == "DateRangeTooLong":
             raise GroundTruthRequestError(f"GroundTruth refused a {stream} request: its date range is over GroundTruth's limit", status)
+        if error == "NotFoundRepeated":
+            raise GroundTruthRequestError(
+                f"GroundTruth reporting answered 404 for a {stream} request {attempt} times: "
+                "a passing not-found on GroundTruth's side, retried later",
+                status,
+            )
         if status == 401:
             raise GroundTruthRequestError("GroundTruth refused the user id and API key: 401 Unauthorized", status)
         if status is None or status in RETRY_STATUSES or error == "InvalidJSON":
@@ -265,6 +288,8 @@ class GroundTruthAPI:
             out["cause"] = "connection_reset"
         elif status >= 500 or error == "InvalidJSON":
             out["cause"] = "server_error"
+        elif error == "NotFoundRepeated":
+            out["cause"] = "not_found"
         elif error == "DateRangeTooLong":
             out["cause"] = "request_rejected"
         elif status in (401, 403):
